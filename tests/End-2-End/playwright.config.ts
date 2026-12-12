@@ -1,8 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
-    globalSetup: require.resolve('./global-setup'),
-
     testDir: './tests/',
     fullyParallel: false,
     forbidOnly: !!process.env.CI,
