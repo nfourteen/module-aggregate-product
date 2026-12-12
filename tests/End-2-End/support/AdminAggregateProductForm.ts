@@ -55,8 +55,16 @@ export class AdminAggregateProductForm {
         await openAdminDashboard(this.page);
         await this.page.locator('#menu-magento-catalog-catalog > a').click();
         await this.page.locator('[data-ui-id="menu-magento-catalog-catalog-products"] a').click();
-        await this.page.locator('#add_new_product .action-toggle').click();
-        await this.page.locator('#add_new_product').getByText('Aggregate Product', { exact: true }).click();
+        const addProduct = this.page.locator('#add_new_product');
+        const aggregate = addProduct.getByText('Aggregate Product', { exact: true });
+        // The split button is visible before Magento attaches its dropdown handler.
+        await expect(async () => {
+            if (!(await aggregate.isVisible())) {
+                await addProduct.locator('.action-toggle').click();
+            }
+            await expect(aggregate).toBeVisible({ timeout: 500 });
+        }).toPass({ timeout: 15_000 });
+        await aggregate.click();
         await expect(this.page.locator('[data-index="aggregate"]')).toBeVisible({ timeout: 30_000 });
     }
 

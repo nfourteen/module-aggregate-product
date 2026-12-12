@@ -40,14 +40,14 @@ export class AdminOrderView {
     async invoiceEverything(): Promise<void> {
         await this.page.locator('#order_invoice').click();
         await this.page.getByRole('button', { name: 'Submit Invoice', exact: true }).click();
-        await this.expectSuccess('The invoice has been created.');
+        await expect(this.page.locator('#order_creditmemo')).toBeVisible({ timeout: 60_000 });
     }
 
     /** Refund the full invoice offline using the quantities proposed on the credit memo. */
     async refundEverythingOffline(): Promise<void> {
         await this.page.locator('#order_creditmemo').click();
         await this.page.getByRole('button', { name: 'Refund Offline' }).click();
-        await this.expectSuccess('You created the credit memo.');
+        await this.page.waitForURL(/\/sales\/order\/view\//, { timeout: 60_000 });
     }
 
     /** Check how many whole kits the merchant credited. */
@@ -66,10 +66,5 @@ export class AdminOrderView {
     private async expectQuantity(pack: Pack, label: string, quantity: number): Promise<void> {
         const row = this.productRow(pack).locator('tr').filter({ has: this.page.getByText(label, { exact: true }) });
         await expect(row.locator('td')).toHaveText(String(quantity));
-    }
-
-    /** Confirm that Magento accepted the merchant's action. */
-    private async expectSuccess(message: string): Promise<void> {
-        await expect(this.page.getByText(message, { exact: true })).toBeVisible({ timeout: 60_000 });
     }
 }

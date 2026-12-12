@@ -41,12 +41,21 @@ export class LumaStorefront {
     /** Check that neither the kit nor any of its components made it into the cart. */
     async expectEmptyCart(): Promise<void> {
         await this.page.goto('checkout/cart/');
-        await expect(this.page.getByText('You have no items in your shopping cart.', { exact: true })).toBeVisible();
+        const emptyCart = this.page.locator('.cart-empty');
+        await expect(emptyCart.getByText('You have no items in your shopping cart.', { exact: true })).toBeVisible();
     }
 
     /** Check out with Flat Rate and Check / Money order and return the guest's order number. */
     async checkOutAsGuest(): Promise<string> {
-        await this.page.locator('[data-role="proceed-to-checkout"]').click();
+        const proceed = this.page.locator('.checkout-methods-items [data-role="proceed-to-checkout"]');
+        const checkoutUrl = /\/checkout(?:\/index\/index)?\/?(?:[?#]|$)/;
+        // The cart can render its checkout button before RequireJS attaches the click handler.
+        await expect(async () => {
+            if (!checkoutUrl.test(this.page.url())) {
+                await proceed.click({ timeout: 1_000 });
+            }
+            await expect(this.page).toHaveURL(checkoutUrl, { timeout: 1_000 });
+        }).toPass({ timeout: 15_000 });
         await expect(this.page.locator('#checkout-step-shipping')).toBeVisible({ timeout: 60_000 });
         await this.fillShippingAddress();
         await this.chooseFlatRate();

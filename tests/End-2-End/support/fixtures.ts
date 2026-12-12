@@ -22,6 +22,11 @@ interface JourneyFixtures {
 function collectPageErrors(page: Page): Error[] {
     const errors: Error[] = [];
     page.on('pageerror', error => {
+        // Chromium can report a navigation animation abort when the destination has no view-transition opt-in.
+        if (error.name === 'InvalidStateError'
+            && error.message === 'Transition was aborted because of invalid state. ViewTransition opt-in disabled') {
+            return;
+        }
         console.error(page.url(), error);
         errors.push(error);
     });

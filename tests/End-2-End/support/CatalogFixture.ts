@@ -95,10 +95,12 @@ export class CatalogFixture {
         return kit;
     }
 
-    /** Require a size for an existing component while the kit is still listed in stock. */
+    /** Require a size for an existing component in a kit that started out in stock. */
     async packWithNewSizeChoice(): Promise<SavedPack> {
-        const mode = await magerun(['indexer:show-mode', 'cataloginventory_stock']);
-        expect(mode, 'The kit must stay listed until the next stock update').toContain('Update by Schedule');
+        if (!this.hasLiveInventory) {
+            const mode = await magerun(['indexer:show-mode', 'cataloginventory_stock']);
+            expect(mode, 'The kit must stay listed until the next stock update').toContain('Update by Schedule');
+        }
 
         const tube = await this.simpleProduct('Inner tube');
         const patch = await this.simpleProduct('Patch');
@@ -107,7 +109,10 @@ export class CatalogFixture {
             { product: patch, quantity: 3 },
         ]);
         await this.requireSizeChoice(patch);
-        await this.expectIndexedInStock(kit);
+        // The cart-rejection journey needs the stale index to keep Add to Cart available.
+        if (!this.hasLiveInventory) {
+            await this.expectIndexedInStock(kit);
+        }
         return kit;
     }
 
