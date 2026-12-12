@@ -1,117 +1,96 @@
-import { expect, type Locator, type Page, type Response } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import type { SavedPack } from './CatalogFixture';
 
-export interface GuestAddress {
-    email: string;
-    firstname: string;
-    lastname: string;
-    street: string;
-    city: string;
-    postcode: string;
-    telephone: string;
-    country: string;
-    region: string;
-}
-
-/**
- * The Luma storefront and its Knockout checkout, driven as a guest shopper.
- */
+/** A guest's journey from the kit page to order confirmation. */
 export class LumaStorefront {
     constructor(private readonly page: Page) {}
 
-    async openProduct(url: string, name: string): Promise<void> {
-        await this.page.goto(url, { waitUntil: 'networkidle' });
-        await expect(this.page.locator('h1.page-title')).toHaveText(name);
+    /** Open the kit and check its name on the product page. */
+    async openProduct(pack: SavedPack): Promise<void> {
+        await this.page.goto(`catalog/product/view/id/${pack.id}/`);
+        await expect(this.page.getByRole('heading', { level: 1 })).toHaveText(pack.name);
     }
 
-    async addToCart(qty: number): Promise<void> {
-        await this.page.locator('#product_addtocart_form #qty').fill(qty.toString());
-        await this.page.locator('#product-addtocart-button').click();
-        await expect(this.page.locator('.message-success')).toContainText('You added', { timeout: 30_000 });
+    /** Check that the shopper cannot add the kit from its product page. */
+    async expectNoAddToCart(): Promise<void> {
+        await expect(this.page.locator('#product-addtocart-button')).toHaveCount(0);
     }
 
-    /**
-     * Clicks Add to Cart and hands back the add request's response without assuming it succeeded,
-     * for specs about what happens when it should not.
-     */
-    async submitAddToCart(qty: number): Promise<Response> {
-        await this.page.locator('#product_addtocart_form #qty').fill(qty.toString());
-        const response = this.page.waitForResponse((candidate) => candidate.url().includes('/checkout/cart/add'));
-        await this.page.locator('#product-addtocart-button').click();
-
-        return response;
-    }
-
-    addToCartButton(): Locator {
-        return this.page.locator('#product-addtocart-button');
-    }
-
-    /**
-     * The page's flash messages. Magento shows a product that cannot be added as a notice, not an
-     * error, so this does not filter on the message type.
-     */
-    pageMessages(): Locator {
-        return this.page.locator('.page.messages .message');
-    }
-
-    async openCartPage(cartUrl: string): Promise<void> {
-        await this.page.goto(cartUrl, { waitUntil: 'networkidle' });
-    }
-
-    cartIsEmpty(): Locator {
-        return this.page.locator('.cart-empty');
-    }
-
-    async openCart(): Promise<void> {
-        await this.page.locator('.message-success a', { hasText: 'shopping cart' }).click();
-        await this.page.waitForLoadState('networkidle');
+    /** Add the requested number of kits and follow the confirmation link to the cart. */
+    async addToCart(quantity: number): Promise<void> {
+        await this.submitQuantity(quantity);
+        const success = this.page.locator('.message-success');
+        await expect(success).toContainText('You added', { timeout: 30_000 });
+        await success.getByRole('link', { name: 'shopping cart' }).click();
         await expect(this.page.locator('#shopping-cart-table')).toBeVisible();
     }
 
-    async proceedToCheckout(): Promise<void> {
-        await this.page.locator('.checkout-methods-items [data-role="proceed-to-checkout"]').click();
+    /** Try to add the kit and verify that the shopper sees the reason it was rejected. */
+    async expectAddToCartRejected(quantity: number, message: string): Promise<void> {
+        const [response] = await Promise.all([
+            this.page.waitForResponse(candidate =>
+                candidate.request().method() === 'POST' && candidate.url().includes('/checkout/cart/add/')
+            ),
+            this.submitQuantity(quantity),
+        ]);
+        expect(response.status()).toBeLessThan(500);
+        await expect(this.page.getByText(message, { exact: true })).toBeVisible({ timeout: 30_000 });
+    }
+
+    /** Check that neither the kit nor any of its components made it into the cart. */
+    async expectEmptyCart(): Promise<void> {
+        await this.page.goto('checkout/cart/');
+        const emptyCart = this.page.locator('.cart-empty');
+        await expect(emptyCart.getByText('You have no items in your shopping cart.', { exact: true })).toBeVisible();
+    }
+
+    /** Check out with Flat Rate and Check / Money order and return the guest's order number. */
+    async checkOutAsGuest(): Promise<string> {
+        const proceed = this.page.locator('.checkout-methods-items [data-role="proceed-to-checkout"]');
+        const checkoutUrl = /\/checkout(?:\/index\/index)?\/?(?:[?#]|$)/;
+        // The cart can render its checkout button before RequireJS attaches the click handler.
+        await expect(async () => {
+            if (!checkoutUrl.test(this.page.url())) {
+                await proceed.click({ timeout: 1_000 });
+            }
+            await expect(this.page).toHaveURL(checkoutUrl, { timeout: 1_000 });
+        }).toPass({ timeout: 15_000 });
         await expect(this.page.locator('#checkout-step-shipping')).toBeVisible({ timeout: 60_000 });
+        await this.fillShippingAddress();
+        await this.chooseFlatRate();
+        await this.page.locator('#checkmo').check();
+        await this.page.getByRole('button', { name: 'Place Order', exact: true }).click();
+        const number = this.page.locator('.checkout-success p span').first();
+        await expect(number).toHaveText(/\S+/, { timeout: 60_000 });
+        return (await number.innerText()).trim();
     }
 
-    async fillShippingAddress(address: GuestAddress): Promise<void> {
+    /** Request the given number of kits from the product page. */
+    private async submitQuantity(quantity: number): Promise<void> {
+        await this.page.locator('#product_addtocart_form #qty').fill(String(quantity));
+        await this.page.locator('#product-addtocart-button').click();
+    }
+
+    /** Enter a US delivery address and a unique guest email. */
+    private async fillShippingAddress(): Promise<void> {
         const shipping = this.page.locator('#checkout-step-shipping');
-        await shipping.locator('#customer-email').fill(address.email);
-        await shipping.locator('select[name="country_id"]').selectOption(address.country);
-        await shipping.locator('input[name="firstname"]').fill(address.firstname);
-        await shipping.locator('input[name="lastname"]').fill(address.lastname);
-        await shipping.locator('input[name="street[0]"]').fill(address.street);
-        await shipping.locator('input[name="city"]').fill(address.city);
-        await shipping.locator('input[name="postcode"]').fill(address.postcode);
-        await shipping.locator('input[name="telephone"]').fill(address.telephone);
-        await this.fillRegion(address.region);
+        await shipping.locator('#customer-email').fill(`kit-${randomUUID()}@example.com`);
+        await shipping.locator('select[name="country_id"]').selectOption('US');
+        await shipping.locator('input[name="firstname"]').fill('Erin');
+        await shipping.locator('input[name="lastname"]').fill('Example');
+        await shipping.locator('input[name="street[0]"]').fill('1 Test Street');
+        await shipping.locator('input[name="city"]').fill('Austin');
+        await shipping.locator('select[name="region_id"]').selectOption({ label: 'Texas' });
+        await shipping.locator('input[name="postcode"]').fill('78701');
+        await shipping.locator('input[name="telephone"]').fill('5125550100');
     }
 
-    async chooseShippingMethod(carrierTitle: string): Promise<void> {
+    /** Choose Flat Rate shipping and continue to payment. */
+    private async chooseFlatRate(): Promise<void> {
         const methods = this.page.locator('#checkout-step-shipping_method');
-        await methods.locator('tr', { hasText: carrierTitle }).locator('input[type=radio]').check({ timeout: 30_000 });
+        await methods.locator('tr', { hasText: 'Flat Rate' }).locator('input[type=radio]').check({ timeout: 30_000 });
         await this.page.locator('#shipping-method-buttons-container button[data-role="opc-continue"]').click();
         await expect(this.page.locator('#checkout-payment-method-load')).toBeVisible({ timeout: 60_000 });
-    }
-
-    async placeOrderWithCheckMoneyOrder(): Promise<string> {
-        const method = this.page.locator('.payment-method', { has: this.page.locator('#checkmo') });
-        await method.locator('#checkmo').check();
-        await method.locator('button.checkout', { hasText: 'Place Order' }).click();
-        await expect(this.page.locator('.checkout-success')).toBeVisible({ timeout: 60_000 });
-
-        return (await this.page.locator('.checkout-success .order-number strong, .checkout-success p span').first().innerText()).trim();
-    }
-
-    /**
-     * Countries with a region list render a select, the others a free text field; only one of the
-     * two is visible at a time.
-     */
-    private async fillRegion(region: string): Promise<void> {
-        const regionSelect = this.page.locator('#checkout-step-shipping select[name="region_id"]');
-        if (await regionSelect.isVisible()) {
-            await regionSelect.selectOption({ label: region });
-            return;
-        }
-
-        await this.page.locator('#checkout-step-shipping input[name="region"]').fill(region);
     }
 }

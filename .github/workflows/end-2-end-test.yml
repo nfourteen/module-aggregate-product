@@ -87,10 +87,7 @@ jobs:
       ADMIN_USER: e2e_admin
       ADMIN_PASSWORD: E2eAdminPassword1
       ADMIN_PATH: admin
-      # The store runs in a container driven from outside, so the fixtures reach Magento through
-      # docker exec instead of a local `php`.
-      E2E_MAGENTO_EXEC: docker exec store
-      E2E_MAGENTO_ROOT: /data
+      E2E_MAGERUN: docker exec store magerun2
     steps:
       - uses: actions/checkout@v7
 

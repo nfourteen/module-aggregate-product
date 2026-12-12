@@ -1,76 +1,95 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { openAdminDashboard } from './AdminDashboard';
 import { AdminProductPicker } from './AdminProductPicker';
-import type { ChildProduct } from './CatalogFixture';
+import type { Component, Pack, SimpleProduct } from './CatalogFixture';
 
-/**
- * The admin product form for a new aggregate, reached the way a merchant reaches it: Catalog >
- * Products > Add Product > Aggregate Product. Admin URLs carry a per-route secret key, so a
- * hand-built URL lands on the dashboard instead.
- */
+/** The merchant's form for building a kit from existing products. */
 export class AdminAggregateProductForm {
     constructor(private readonly page: Page) {}
 
-    async openNew(): Promise<void> {
+    /** Start a new kit and open its component picker. */
+    async openPickerForNewPack(): Promise<AdminProductPicker> {
+        await this.openNew();
+        const picker = new AdminProductPicker(this.page);
+        await picker.open();
+        return picker;
+    }
+
+    /** Save a kit with the merchant's price and quantities per component. */
+    async createPack(pack: Pack): Promise<void> {
+        await this.openNew();
+        await this.fillGeneral(pack);
+        const picker = new AdminProductPicker(this.page);
+        await picker.open();
+        for (const { product } of pack.contents) {
+            await picker.search(product.sku);
+            await picker.expectResults(product);
+            await picker.select(product);
+        }
+        await picker.addSelected();
+        for (const { product, quantity } of pack.contents) {
+            await this.quantityField(product).fill(String(quantity));
+        }
+        await this.page.locator('#save-button').click();
+        await expect(this.page.getByText('You saved the product.', { exact: true })).toBeVisible({ timeout: 60_000 });
+    }
+
+    /** Check how many units of each component the saved kit contains. */
+    async expectSavedContents(contents: Component[]): Promise<void> {
+        for (const { product, quantity } of contents) {
+            await expect.poll(async () => Number(await this.quantityField(product).inputValue()), {
+                message: `Saved quantity of ${product.name}`,
+            }).toBe(quantity);
+        }
+    }
+
+    /** Check that the kit includes every product selected across searches. */
+    async expectChildren(...products: SimpleProduct[]): Promise<void> {
+        for (const product of products) {
+            await expect(this.childRow(product)).toBeVisible();
+        }
+    }
+
+    /** Start a new aggregate product from Catalog > Products. */
+    private async openNew(): Promise<void> {
         await openAdminDashboard(this.page);
         await this.page.locator('#menu-magento-catalog-catalog > a').click();
         await this.page.locator('[data-ui-id="menu-magento-catalog-catalog-products"] a').click();
-        await this.page.waitForLoadState('networkidle');
-        await this.page.locator('#add_new_product .action-toggle').click();
-        await this.page.locator('#add_new_product .dropdown-menu').getByText('Aggregate Product', { exact: true }).click();
-        await this.page.waitForLoadState('networkidle');
-        await expect(this.aggregateSection()).toBeVisible();
+        const addProduct = this.page.locator('#add_new_product');
+        const aggregate = addProduct.getByText('Aggregate Product', { exact: true });
+        // The split button is visible before Magento attaches its dropdown handler.
+        await expect(async () => {
+            if (!(await aggregate.isVisible())) {
+                await addProduct.locator('.action-toggle').click();
+            }
+            await expect(aggregate).toBeVisible({ timeout: 500 });
+        }).toPass({ timeout: 15_000 });
+        await aggregate.click();
+        await expect(this.page.locator('[data-index="aggregate"]')).toBeVisible({ timeout: 30_000 });
     }
 
-    /**
-     * The form copies the product name into the SKU until the SKU itself has been changed by the
-     * user, which it only registers on blur. So the SKU goes first and is blurred, and only then
-     * the name, or the two end up merged.
-     */
-    async fillGeneral(name: string, sku: string, price: number): Promise<void> {
-        await this.field('sku').fill(sku);
+    /** Enter the kit's name and price while preserving the merchant's chosen SKU. */
+    private async fillGeneral(pack: Pack): Promise<void> {
+        await this.field('sku').fill(pack.sku);
         await this.field('sku').blur();
-        await this.field('name').fill(name);
+        await this.field('name').fill(pack.name);
         await this.field('name').blur();
-        await expect(this.field('sku')).toHaveValue(sku);
-        await this.field('price').fill(price.toString());
+        await expect(this.field('sku')).toHaveValue(pack.sku);
+        await this.field('price').fill(String(pack.price));
     }
 
-    async addChildren(children: ChildProduct[]): Promise<void> {
-        const picker = this.productPicker();
-        await picker.open();
-
-        for (const child of children) {
-            await picker.search(child.sku);
-            await expect(picker.rows()).toHaveCount(1);
-            await picker.select(child.sku);
-        }
-
-        await picker.addSelected();
-
-        for (const child of children) {
-            await this.childRow(child.sku).locator('td[data-index="qty"] input').fill(child.linkQty.toString());
-        }
+    /** Find a component in the kit by SKU. */
+    private childRow(product: SimpleProduct): Locator {
+        return this.page.locator('[data-index="aggregate"] tbody tr', { hasText: product.sku });
     }
 
-    async save(): Promise<void> {
-        await this.page.locator('#save-button').click();
-        await expect(this.page.locator('.message-success')).toContainText('You saved the product.', { timeout: 60_000 });
+    /** The number of units of this component in one kit. */
+    private quantityField(product: SimpleProduct): Locator {
+        return this.childRow(product).locator('td[data-index="qty"] input');
     }
 
-    productPicker(): AdminProductPicker {
-        return new AdminProductPicker(this.page);
-    }
-
-    childRow(sku: string): Locator {
-        return this.aggregateSection().locator('tbody tr', { hasText: sku });
-    }
-
-    private aggregateSection(): Locator {
-        return this.page.locator('[data-index="aggregate"]');
-    }
-
+    /** An editable attribute of the kit itself. */
     private field(index: string): Locator {
-        return this.page.locator(`.admin__field[data-index="${index}"] input`);
+        return this.page.locator(`[data-index="${index}"] input[name="product[${index}]"]`);
     }
 }
